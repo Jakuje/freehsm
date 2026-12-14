@@ -75,6 +75,7 @@ typedef enum {
 typedef struct {
     int           taken;
     int           libctx_switched;
+    int           err_marked;
     OSSL_LIB_CTX *prev_libctx;
 } fhsm_api_guard_t;
 

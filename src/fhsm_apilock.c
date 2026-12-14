@@ -36,6 +36,7 @@
 #include "fhsm_apilock.h"
 #include "fhsm_crypto.h"
 
+#include <openssl/err.h>
 #include <pthread.h>
 #include <stdlib.h>
 
@@ -142,6 +143,7 @@ static int have_retired(void) {
 void fhsm_api_enter(fhsm_api_guard_t *g, fhsm_api_mode_t mode) {
     g->taken = 0;
     g->libctx_switched = 0;
+    g->err_marked = 0;
     g->prev_libctx = NULL;
     /* Nested C_ call: the outermost one holds the lock. The only nesting in
      * the module is C_CloseAllSessions -> C_CloseSession, both EXCLUSIVE. */
@@ -155,6 +157,13 @@ void fhsm_api_enter(fhsm_api_guard_t *g, fhsm_api_mode_t mode) {
     }
     tl_mode = mode;
     g->taken = 1;
+    /* The module shares libcrypto, and so the thread's error queue, with the
+     * application. OpenSSL calls made here, even ones that succeed, can leave
+     * errors on that queue, and an application that checks it, as libssl's
+     * SSL_get_error() does, then takes them for its own failure. Whatever
+     * the module puts on the queue is dropped when the call returns. */
+    ERR_set_mark();
+    g->err_marked = 1;
     pthread_once(&g_libctx_once, libctx_init);
     if (g_libctx != NULL) {
         g->prev_libctx = OSSL_LIB_CTX_set0_default(g_libctx);
@@ -164,6 +173,10 @@ void fhsm_api_enter(fhsm_api_guard_t *g, fhsm_api_mode_t mode) {
 
 void fhsm_api_leave(fhsm_api_guard_t *g) {
     if (!g->taken) return;
+    if (g->err_marked) {
+        ERR_pop_to_mark();
+        g->err_marked = 0;
+    }
     if (g->libctx_switched) {
         OSSL_LIB_CTX_set0_default(g->prev_libctx);
         g->prev_libctx = NULL;
